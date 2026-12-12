@@ -6,9 +6,9 @@ async function generateWithQwen(prompt) {
         apiKey: process.env.BHARATCODE_API_KEY,
         baseURL: "https://bharatcode.ai/api/model/v1"
     });
-
+ 
     const response = await client.responses.create({
-        model: "qwen-3.8-27b",
+        model: "glm-5.3-flash",
         input: prompt,
         text: {
             format: {
@@ -17,8 +17,11 @@ async function generateWithQwen(prompt) {
         },
         store: false
     });
+    
+const output = response.output_text;
 
-    return response.output_text;
+
+return output;
 }
 
 module.exports = { generateWithQwen };
