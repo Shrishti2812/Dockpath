@@ -156,12 +156,20 @@ return {
 }
 
 
+
+const cleanHeading = (value) =>
+  value
+    .replace(/\s*\{%[\s\S]*?%\}/g, "")
+    .replace(/\s*\{(?=[#.])[^}]*\}\s*$/, "")
+    .trim();
+
 async function fetchAndExtract(value) {
   const validatedUrl = await validatePublicUrl(value);
   const { html, finalUrl } = await readPage(validatedUrl);
+
   const $ = cheerio.load(html);
 
-  // Collect links BEFORE removing navigation and header elements.
+  // Collect same-domain links before removing navigation elements.
   const links = $("a[href]")
     .map((_, element) => {
       const href = $(element).attr("href");
@@ -171,7 +179,6 @@ async function fetchAndExtract(value) {
       try {
         const linkUrl = new URL(href, finalUrl);
 
-        // Only collect HTTP/HTTPS links from the same website.
         if (
           !["http:", "https:"].includes(linkUrl.protocol) ||
           linkUrl.hostname !== finalUrl.hostname
@@ -179,8 +186,6 @@ async function fetchAndExtract(value) {
           return null;
         }
 
-        // Ignore links pointing to page sections.
-        linkUrl.hash = "";
 
         return {
           text:
@@ -197,35 +202,91 @@ async function fetchAndExtract(value) {
     .get()
     .filter(Boolean);
 
-  // Remove duplicate links.
   const uniqueLinks = [
     ...new Map(links.map(link => [link.url, link])).values(),
   ];
 
-  // Remove irrelevant HTML elements before extracting content.
-  $("script, style, nav, footer, header").remove();
+  // Preserve noscript content before removing it.
+  const noScriptContent = $("noscript")
+    .text()
+    .trim();
 
-  const headings = $("h1, h2, h3")
-    .map((_, element) => $(element).text().trim())
-    .get();
+  // Remove irrelevant HTML elements.
+  $("script, style, nav, footer, header, noscript").remove();
 
-  const content = $("main").text().replace(/\s+/g, " ").trim();
+  // Extract documentation content.
+  let contentElement = $("main").first();
+  let content = contentElement.text().replace(/\s+/g, " ").trim();
 
+  if (!content) {
+    contentElement = $("body");
+    content = contentElement.text().replace(/\s+/g, " ").trim();
+  }
+
+  if (!content && noScriptContent) {
+    content = noScriptContent.replace(/\s+/g, " ").trim();
+  }
+
+// Extract headings and their corresponding section URLs.
+const sections = $("h1, h2, h3, h4, h5, h6")
+  .map((_, element) => {
+    const heading = $(element)
+      .text()
+      .replace(/\s*\{%[\s\S]*?%\}/g, "")
+      .trim();
+
+    if (!heading) return null;
+
+    const id = $(element).attr("id");
+
+    return {
+      heading,
+      url: id
+        ? `${finalUrl.toString()}#${id}`
+        : finalUrl.toString(),
+    };
+  })
+  .get()
+  .filter(Boolean);
+
+let headings = sections.map(section => section.heading);
+
+// Fall back to Markdown headings when HTML headings are unavailable.
+if (headings.length === 0 && noScriptContent) {
+  sections.push(
+    ...noScriptContent
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(line => /^#{1,6}\s+/.test(line))
+      .map(line => {
+        const heading = cleanHeading(
+  line.replace(/^#{1,6}\s+/, "")
+);
+
+        return {
+          heading,
+          url: finalUrl.toString(),
+        };
+      })
+  );
+
+  headings = sections.map(section => section.heading);
+}
   if (!content) {
     throw new ServiceError(
       422,
-      "No main documentation content could be extracted."
+      "No documentation content could be extracted."
     );
   }
-
+console.log("Extracted sections:", sections.slice(0, 10));
   return {
-    url: finalUrl.toString(),
-    headings,
-    content,
-    links: uniqueLinks,
-  };
+  url: finalUrl.toString(),
+  headings,
+  sections,
+  content,
+  links: uniqueLinks,
+};
 }
-
 function selectRelevantLinks(links, learningGoal, rootUrl) {
   const stopWords = new Set([
     "want", "learn", "understand", "know",
@@ -270,24 +331,27 @@ function selectRelevantLinks(links, learningGoal, rootUrl) {
 }
 
 async function fetchDocumentation(value, learningGoal) {
+  console.log("1. Fetching main page");
   const mainPage = await fetchAndExtract(value);
-
-  const pages = [
-    {
-      url: mainPage.url,
-      headings: mainPage.headings,
-content: mainPage.content.slice(0, maxCombinedChars),
-    },
-  ];
+const pages = [
+  {
+    url: mainPage.url,
+    headings: mainPage.headings,
+    content: mainPage.content.slice(0, maxCombinedChars),
+    sections: mainPage.sections,
+    links: mainPage.links,
+  },
+];
 
   const visitedUrls = new Set([mainPage.url]);
+console.log("2. Selecting links");
+const selectedLinks = selectRelevantLinks(
+  mainPage.links,
+  learningGoal,
+  mainPage.url,
+);
 
-  const selectedLinks = selectRelevantLinks(
-    mainPage.links,
-    learningGoal,
-    mainPage.url,
-  );
-
+console.log("3. Fetching child pages");
 let totalChars = Math.min(
   mainPage.content.length,
   maxCombinedChars,
@@ -310,13 +374,13 @@ let totalChars = Math.min(
       if (remainingChars <= 0) break;
 
       const pageContent = page.content.slice(0, remainingChars);
-
-      pages.push({
-        url: page.url,
-        headings: page.headings,
-        content: pageContent,
-      });
-
+pages.push({
+  url: page.url,
+  headings: page.headings,
+  content: pageContent,
+  sections: page.sections,
+  links: page.links,
+});
       totalChars += pageContent.length;
  } catch (error) {
   // A child page failing should not stop the other pages.
@@ -331,13 +395,14 @@ console.log(
     contentLength: page.content.length,
   }))
 );
-  return {
-    pages,
-    headings: pages.flatMap(page => page.headings),
-    content: pages
-      .map(page => page.content)
-      .join("\n\n")
-      .slice(0, maxCombinedChars),
-  };
+return {
+  pages,
+  headings: pages.flatMap(page => page.headings),
+  sections: pages.flatMap(page => page.sections),
+  content: pages
+    .map(page => page.content)
+    .join("\n\n")
+    .slice(0, maxCombinedChars),
+};
 }
 module.exports = { fetchAndExtract,fetchDocumentation };

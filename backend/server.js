@@ -86,7 +86,7 @@ app.use((error, _req, res, _next) => {
       : error.message;
 
   if (status >= 500) {
-    console.error("Request failed:", error.message);
+   console.error("Request failed:", error.stack || error);
   }
 
   res.status(status).json({
