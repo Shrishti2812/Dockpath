@@ -154,9 +154,6 @@ return {
 
   throw new ServiceError(502, "Unable to fetch documentation page.");
 }
-
-
-
 const cleanHeading = (value) =>
   value
     .replace(/\s*\{%[\s\S]*?%\}/g, "")

@@ -1,7 +1,42 @@
-
-
 const { getAIProvider } = require("./aiProvider");
 
+function resolveSectionUrl(heading, pages) {
+  const normalize = value =>
+    value?.trim().toLowerCase().replace(/\s+/g, " ");
+
+  const target = normalize(heading);
+
+  for (const page of pages) {
+    const section = (page.sections || []).find(
+      item => normalize(item.heading) === target
+    );
+
+    const link = (page.links || []).find(
+      item => normalize(item.text) === target
+    );
+
+    // Prefer a specific link over a homepage URL.
+    if (link && link.url !== page.url) {
+      return link.url;
+    }
+
+    if (section) {
+      return section.url;
+    }
+
+    if (link) {
+      return link.url;
+    }
+
+    if ((page.headings || []).some(
+      item => normalize(item) === target
+    )) {
+      return page.url;
+    }
+  }
+
+  return null;
+}
 async function generate({ pages }, learningGoal) {
   if (!Array.isArray(pages) || pages.length === 0) {
     const error = new Error("No documentation pages were supplied.");
@@ -83,14 +118,12 @@ LEARNING PATH INSTRUCTIONS:
 8. Prefer specific relevant headings over broad parent headings.
 
 FOR EACH SELECTED TOPIC:
-- "heading": Use the exact wording from the supplied headings or extracted content.
-- "url": Find the exact heading in the supplied section mappings and use its associated URL.
-- Preserve the complete URL, including any section anchor (#).
-- If the heading has no anchor, use its associated source page URL.
-- If multiple sections have the same heading, choose the most relevant one.
-- "whyRead": Explain why this section is useful.
-- "focus": Explain what to pay attention to.
+- "heading": Use the exact wording from the supplied headings or link text.
+- "whyRead": Explain why this section is useful for the learner's goal.
+- "focus": Explain what to pay attention to while reading.
 
+Do not generate URLs. The backend will resolve the correct URL
+using the original documentation mappings.
 IMPORTANT RULES:
 - Every heading must exist in the supplied headings or extracted content.
 - Every URL must match the section mapping for the selected heading.
@@ -105,21 +138,18 @@ Return only valid JSON with this exact structure:
     {
       "step": 1,
       "heading": "Exact documentation heading",
-      "url": "Exact section URL",
       "whyRead": "Why this section helps",
       "focus": "What to look for"
     },
     {
       "step": 2,
       "heading": "Exact documentation heading",
-      "url": "Exact section URL",
       "whyRead": "Why this section helps",
       "focus": "What to look for"
     },
     {
       "step": 3,
       "heading": "Exact documentation heading",
-      "url": "Exact section URL",
       "whyRead": "Why this section helps",
       "focus": "What to look for"
     }
@@ -160,33 +190,23 @@ console.log("Parsing AI response now");
     const steps = response?.learningPath;
 
     const isValidResponse =
-      response &&
-      typeof response === "object" &&
-      !Array.isArray(response) &&
-      Array.isArray(steps) &&
-      steps.length === 3 &&
-      new Set(steps.map(step => step?.heading)).size === 3 &&
-      steps.every((step, index) =>
-        step &&
-        typeof step === "object" &&
-        step.step === index + 1 &&
-        typeof step.heading === "string" &&
-        typeof step.url === "string" &&
-        headingSources.some(page => {
-          const matchingSection = page.sections.find(
-            section => section.heading === step.heading
-          );
-
-          return (
-            matchingSection &&
-            matchingSection.url === step.url
-          );
-        }) &&
-        typeof step.whyRead === "string" &&
-        step.whyRead.trim() &&
-        typeof step.focus === "string" &&
-        step.focus.trim()
-      );
+  response &&
+  typeof response === "object" &&
+  !Array.isArray(response) &&
+  Array.isArray(steps) &&
+  steps.length === 3 &&
+  new Set(steps.map(step => step?.heading)).size === 3 &&
+  steps.every((step, index) =>
+    step &&
+    typeof step === "object" &&
+    step.step === index + 1 &&
+    typeof step.heading === "string" &&
+    resolveSectionUrl(step.heading, pages) !== null &&
+    typeof step.whyRead === "string" &&
+    step.whyRead.trim() &&
+    typeof step.focus === "string" &&
+    step.focus.trim()
+  );
 if (!isValidResponse) {
   console.log("AI response:", JSON.stringify(response, null, 2));
   console.log("Section mappings:", JSON.stringify(headingSources, null, 2));
@@ -197,7 +217,10 @@ if (!isValidResponse) {
       throw error;
     }
 
-    return response.learningPath;
+return steps.map(step => ({
+  ...step,
+  url: resolveSectionUrl(step.heading, pages),
+}));
 
   } catch (error) {
     if (error.status) {
