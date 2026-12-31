@@ -67,7 +67,6 @@ function isPublicAddress(address) {
         const firstHextet = Number.parseInt(parts[0], 16);
         const secondHextet = Number.parseInt(parts[1] || "0", 16);
 
-        // Allow global unicast addresses in 2000::/3 only.
         if (
             !Number.isFinite(firstHextet) ||
             firstHextet < 0x2000 ||
@@ -76,7 +75,6 @@ function isPublicAddress(address) {
             return false;
         }
 
-        // Block special-purpose 2001::/23 addresses.
         if (
             firstHextet === 0x2001 &&
             secondHextet <= 0x01ff
@@ -84,13 +82,10 @@ function isPublicAddress(address) {
             return false;
         }
 
-        // Block 6to4 addresses.
-        if (firstHextet === 0x2002) {
-            return false;
-        }
-
-        // Block documentation address range.
-        if (firstHextet === 0x3fff) {
+        if (
+            firstHextet === 0x2002 ||
+            firstHextet === 0x3fff
+        ) {
             return false;
         }
 
@@ -347,10 +342,8 @@ async function fetchAndExtract(value) {
         .get()
         .filter(Boolean);
 
-    // Preserve noscript content for fallback extraction.
     const noScriptContent = $("noscript").text().trim();
 
-    // Extract Markdown links from noscript content.
     const markdownLinks = [
         ...noScriptContent.matchAll(
             /\[([^\]]+)\]\((https?:\/\/[^)\s]+|\/[^)\s]+)\)/g
@@ -377,7 +370,6 @@ async function fetchAndExtract(value) {
         })
         .filter(Boolean);
 
-    // Combine HTML and Markdown links and remove duplicates.
     const uniqueLinks = [
         ...new Map(
             [...links, ...markdownLinks].map(link => [
@@ -387,10 +379,8 @@ async function fetchAndExtract(value) {
         ).values(),
     ];
 
-    // Remove irrelevant HTML elements.
     $("script, style, nav, footer, header, noscript, iframe, svg").remove();
 
-    // Remove promotional and non-documentation containers.
     $(
         [
             '[class*="advertisement"]',
@@ -407,7 +397,6 @@ async function fetchAndExtract(value) {
         ].join(",")
     ).remove();
 
-    // Prefer an article or main container containing headings.
     let contentElement = $("article, [role='main'], main")
         .filter((_, element) => {
             return $(element).find(
@@ -425,7 +414,6 @@ async function fetchAndExtract(value) {
         .replace(/\s+/g, " ")
         .trim();
 
-    // Fall back to noscript content when HTML content is empty.
     if (!content && noScriptContent) {
         const fallbackDocument = cheerio.load(noScriptContent);
 
@@ -439,7 +427,6 @@ async function fetchAndExtract(value) {
             .trim();
     }
 
-    // Extract headings and corresponding section URLs.
     const sections = contentElement
         .find("h1, h2, h3, h4, h5, h6")
         .map((_, element) => {
@@ -465,7 +452,6 @@ async function fetchAndExtract(value) {
 
     let headings = sections.map(section => section.heading);
 
-    // Fall back to Markdown headings when HTML headings are unavailable.
     if (headings.length === 0 && noScriptContent) {
         sections.push(
             ...noScriptContent
@@ -514,7 +500,7 @@ async function fetchDocumentation(value, learningGoal) {
         );
     }
 
-    // Step 1: Fetch the main page.
+    // Step 1: Fetch the main documentation page.
     const mainPage = await fetchAndExtract(value);
 
     const visitedUrls = new Set([mainPage.url]);
@@ -523,26 +509,39 @@ async function fetchDocumentation(value, learningGoal) {
     let selectedLinks = [];
 
     try {
-        selectedLinks = await selectLinksWithAI(
+        const result = await selectLinksWithAI(
             mainPage.links,
             learningGoal,
             mainPage.url
         );
-    } catch {
-        // Avoid keyword-based selection of potentially unrelated pages.
-        selectedLinks = [];
+
+        selectedLinks = Array.isArray(result) ? result : [];
+    } catch (error) {
+        console.warn(
+            "AI documentation link selection failed:",
+            error.message
+        );
     }
 
-    // Keep homepage content available as a fallback.
+    // Step 3: Always include the main page.
     const mainPageContent = mainPage.content.slice(
         0,
         MAX_CHARS_PER_PAGE
     );
 
-    const pages = [];
-    let totalChars = 0;
+    const pages = [
+        {
+            url: mainPage.url,
+            headings: mainPage.headings,
+            content: mainPageContent,
+            sections: mainPage.sections,
+            links: mainPage.links,
+        },
+    ];
 
-    // Step 3: Fetch selected child pages.
+    let totalChars = mainPageContent.length;
+
+    // Step 4: Fetch selected child pages within the remaining limits.
     for (const link of selectedLinks) {
         if (pages.length >= MAX_PAGES) break;
 
@@ -550,21 +549,22 @@ async function fetchDocumentation(value, learningGoal) {
 
         if (remainingChars <= 0) break;
 
+        if (!link?.url || typeof link.url !== "string") {
+            continue;
+        }
+
         try {
             const validatedUrl = await validatePublicUrl(link.url);
             const normalizedUrl = validatedUrl.toString();
 
             if (visitedUrls.has(normalizedUrl)) continue;
 
-            visitedUrls.add(normalizedUrl);
-
             const page = await fetchAndExtract(normalizedUrl);
 
-            // Also avoid duplicate pages reached through redirects.
-            if (visitedUrls.has(page.url) && page.url !== normalizedUrl) {
-                continue;
-            }
+            // Check the final URL too, in case the page redirected.
+            if (visitedUrls.has(page.url)) continue;
 
+            visitedUrls.add(normalizedUrl);
             visitedUrls.add(page.url);
 
             const pageContent = page.content.slice(
@@ -583,21 +583,15 @@ async function fetchDocumentation(value, learningGoal) {
             });
 
             totalChars += pageContent.length;
-        } catch {
-            // Continue processing other selected pages.
+        } catch (error) {
+            console.warn(
+                "Documentation child page could not be fetched:",
+                link.url,
+                error.message
+            );
+
             continue;
         }
-    }
-
-    // Step 4: Use the homepage if no child pages were successfully fetched.
-    if (pages.length === 0) {
-        pages.push({
-            url: mainPage.url,
-            headings: mainPage.headings,
-            content: mainPageContent,
-            sections: mainPage.sections,
-            links: mainPage.links,
-        });
     }
 
     return {

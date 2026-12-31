@@ -1,3 +1,4 @@
+
 const { getAIProvider } = require("./aiProvider");
 
 function normalize(value) {
@@ -5,16 +6,30 @@ function normalize(value) {
     ?.toString()
     .trim()
     .toLowerCase()
+    .replace(/&/g, " and ")
     .replace(/\s+/g, " ")
     .replace(/[^\w\s+#.-]/g, "");
 }
 
 // Resolve specific article links before broader section headings.
-function resolveSectionUrl(heading, pages) {
+function resolveSectionUrl(heading, pages, pageNumber) {
   const target = normalize(heading);
 
-  // Prefer an exact article link with a valid URL.
-  for (const page of pages) {
+  // Prefer the page identified by the AI's pageNumber.
+  const preferredIndex = Number(pageNumber) - 1;
+
+  const orderedPages =
+    Number.isInteger(preferredIndex) &&
+    preferredIndex >= 0 &&
+    preferredIndex < pages.length
+      ? [
+          pages[preferredIndex],
+          ...pages.filter((_, index) => index !== preferredIndex),
+        ]
+      : pages;
+
+  // First check exact article links.
+  for (const page of orderedPages) {
     const link = (page.links || []).find(
       item =>
         normalize(item.text) === target &&
@@ -27,8 +42,8 @@ function resolveSectionUrl(heading, pages) {
     }
   }
 
-  for (const page of pages) {
-    // Prefer an exact section heading with its original URL.
+  // Then check exact section headings.
+  for (const page of orderedPages) {
     const section = (page.sections || []).find(
       item =>
         normalize(item.heading) === target &&
@@ -38,8 +53,10 @@ function resolveSectionUrl(heading, pages) {
     if (section) {
       return section.url;
     }
+  }
 
-    // Check remaining exact article links.
+  // Check remaining article links.
+  for (const page of orderedPages) {
     const link = (page.links || []).find(
       item =>
         normalize(item.text) === target &&
@@ -49,8 +66,10 @@ function resolveSectionUrl(heading, pages) {
     if (link) {
       return link.url;
     }
+  }
 
-    // Fall back to the original page URL for a matching heading.
+  // Finally, check general page headings.
+  for (const page of orderedPages) {
     if (
       (page.headings || []).some(
         item => normalize(item) === target
@@ -127,16 +146,11 @@ LEARNING PATH REQUIREMENTS:
 5. Do not add prerequisites merely because they appear earlier in the documentation. Include them only when they are necessary for the requested goal.
 6. If the goal contains multiple related concepts, cover them in a logical order without repeating the same concept.
 7. Keep every step within the user's requested scope. Do not expand the goal into loosely related topics.
-8. If the user has not specified a language, prefer covering all requested
-concepts from one language. If a requested concept is not covered there, take
-it from another language's page. Covering every requested concept matters more
-than staying in one language. Do not treat different terms named by the user
-(such as "methods" and "functions") as duplicates.9. Do not invent concepts, headings, article titles, or URLs.
+8. Keep selected topics within the programming language and documentation context relevant to the user's goal. Do not introduce concepts from another programming language unless the user explicitly requests a comparison or multiple languages.
+9. Do not invent concepts, headings, article titles, or URLs.
 10. If the documentation does not contain enough relevant material, return fewer steps rather than filling the path with unrelated topics.
 11. If no supplied documentation meaningfully covers the learning goal, return an empty learningPath array.
-12. If the goal names several terms (e.g. "methods and functions"), include at least
-one step for each term the documentation covers. Do not treat named terms as
-duplicates. This overrides the rules about repetition and mixing languages.
+12. If the goal names several terms (e.g. "methods and functions"), include at least one step for each term the documentation covers. Do not treat named terms as duplicates. This overrides the rules about repetition and mixing languages.
 
 TOPIC AND SOURCE SELECTION:
 
@@ -148,6 +162,10 @@ TOPIC AND SOURCE SELECTION:
 - Do not select navigation links, promotional links, unrelated tutorials, or general website pages.
 - Do not repeat the same topic using slightly different heading names.
 - Do not select an entire broad tutorial when a more specific article or section is available.
+- Use ONLY headings or article titles that appear in the supplied documentation.
+- Copy the heading or article title exactly as supplied, including its wording.
+- Never combine two headings or create a new heading.
+- Verify that each selected heading exists on the stated documentation page.
 
 LEARNING ORDER:
 
@@ -162,6 +180,7 @@ FOR EACH STEP:
 - "whyRead": Briefly explain how this specific topic contributes to the user's learning goal.
 - "focus": Give concrete concepts or details the user should pay attention to while reading.
 - "pageNumber": The DOCUMENTATION PAGE number the heading was taken from.
+
 URL RULES:
 
 - Never generate, modify, or guess URLs.
@@ -195,7 +214,7 @@ ${learningGoal}
 SUPPLIED DOCUMENTATION:
 ${documentationContext}`
     );
-console.log("Raw AI output:", generatedText);
+
     if (!generatedText) {
       const error = new Error(
         "The learning path generator returned an empty result."
@@ -257,7 +276,11 @@ console.log("Raw AI output:", generatedText);
     // Resolve each generated heading to its original documentation URL.
     const resolvedSteps = steps.map(step => ({
       ...step,
-      url: resolveSectionUrl(step.heading, pages),
+      url: resolveSectionUrl(
+        step.heading,
+        pages,
+        step.pageNumber
+      ),
     }));
 
     const unresolvedSteps = resolvedSteps.filter(
@@ -265,6 +288,21 @@ console.log("Raw AI output:", generatedText);
     );
 
     if (unresolvedSteps.length > 0) {
+      console.error("Unmatched documentation topics:", {
+        unresolved: unresolvedSteps.map(step => ({
+          heading: step.heading,
+          pageNumber: step.pageNumber,
+        })),
+        availableHeadings: pages.map((page, index) => ({
+          pageNumber: index + 1,
+          headings: [
+            ...(page.headings || []),
+            ...(page.sections || []).map(section => section.heading),
+            ...(page.links || []).map(link => link.text),
+          ],
+        })),
+      });
+
       const error = new Error(
         "One or more generated topics could not be matched to their documentation URLs."
       );
