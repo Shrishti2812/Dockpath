@@ -21,13 +21,16 @@ export async function createLearningPath({ documentationUrl, learningGoal }) {
   }
 
   const result = await response.json().catch(() => null)
+if (!response.ok) {
+  console.error('Learning path API failed:', {
+    status: response.status,
+    response: result,
+  })
 
-  if (!response.ok) {
-    throw new Error(result?.error || 'The learning path could not be created.')
-  }
-
+  throw new Error(result?.error || 'The learning path could not be created.')
+}
   const path = Array.isArray(result) ? result : result?.learningPath
-  if (!Array.isArray(path) || path.length !== 3) {
+ if (!Array.isArray(path) || path.length < 1 || path.length > 3)  {
     throw new Error('The server returned an unexpected learning path.')
   }
 
