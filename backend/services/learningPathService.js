@@ -114,23 +114,10 @@ ${(page.links || [])
 `).join("\n\n--------------------------------\n\n");
 
   try {
-    const providerName = process.env.AI_PROVIDER || "gemini";
-
-    const apiKey = providerName === "qwen"
-      ? process.env.BHARATCODE_API_KEY
-      : process.env.GEMINI_API_KEY;
-
-    if (!apiKey) {
-      const error = new Error(
-        `${providerName === "qwen" ? "BHARATCODE_API_KEY" : "GEMINI_API_KEY"} is missing from .env.`
-      );
-      error.status = 500;
-      throw error;
-    }
-
     const generateWithAI = getAIProvider();
 
-    const generatedText = await generateWithAI(
+    // Generate and validate inside the provider attempt.
+    const response = await generateWithAI(
       `You are Dockpath, an intelligent documentation learning-path generator.
 
 Your task is to create a focused reading path that helps the user achieve their exact learning goal using only the supplied documentation.
@@ -212,58 +199,63 @@ LEARNING GOAL:
 ${learningGoal}
 
 SUPPLIED DOCUMENTATION:
-${documentationContext}`
+${documentationContext}`,
+      generatedText => {
+        if (
+          typeof generatedText !== "string" ||
+          !generatedText.trim()
+        ) {
+          throw new Error(
+            "The learning path generator returned an empty result."
+          );
+        }
+
+        let parsedResponse;
+
+        try {
+          parsedResponse = JSON.parse(generatedText);
+        } catch {
+          throw new Error(
+            "The learning path generator returned invalid JSON."
+          );
+        }
+
+        const steps = parsedResponse?.learningPath;
+
+        const isValidResponse =
+          parsedResponse &&
+          typeof parsedResponse === "object" &&
+          !Array.isArray(parsedResponse) &&
+          Array.isArray(steps) &&
+          steps.length <= 3 &&
+          new Set(
+            steps.map(step => normalize(step?.heading))
+          ).size === steps.length &&
+          steps.every((step, index) =>
+            step &&
+            step.step === index + 1 &&
+            Number.isInteger(step.pageNumber) &&
+            step.pageNumber >= 1 &&
+            step.pageNumber <= pages.length &&
+            typeof step.heading === "string" &&
+            step.heading.trim().length > 0 &&
+            typeof step.whyRead === "string" &&
+            step.whyRead.trim().length > 0 &&
+            typeof step.focus === "string" &&
+            step.focus.trim().length > 0
+          );
+
+        if (!isValidResponse) {
+          throw new Error(
+            "The learning path generator returned an invalid structure."
+          );
+        }
+
+        return parsedResponse;
+      }
     );
 
-    if (!generatedText) {
-      const error = new Error(
-        "The learning path generator returned an empty result."
-      );
-      error.status = 502;
-      throw error;
-    }
-
-    let response;
-
-    try {
-      response = JSON.parse(generatedText);
-    } catch {
-      const error = new Error(
-        "The learning path generator returned invalid JSON."
-      );
-      error.status = 502;
-      throw error;
-    }
-
-    const steps = response?.learningPath;
-
-    const isValidResponse =
-      response &&
-      typeof response === "object" &&
-      !Array.isArray(response) &&
-      Array.isArray(steps) &&
-      steps.length <= 3 &&
-      new Set(
-        steps.map(step => normalize(step?.heading))
-      ).size === steps.length &&
-      steps.every((step, index) =>
-        step &&
-        step.step === index + 1 &&
-        typeof step.heading === "string" &&
-        step.heading.trim().length > 0 &&
-        typeof step.whyRead === "string" &&
-        step.whyRead.trim().length > 0 &&
-        typeof step.focus === "string" &&
-        step.focus.trim().length > 0
-      );
-
-    if (!isValidResponse) {
-      const error = new Error(
-        "The learning path generator returned an invalid structure."
-      );
-      error.status = 502;
-      throw error;
-    }
+    const steps = response.learningPath;
 
     if (steps.length === 0) {
       const error = new Error(

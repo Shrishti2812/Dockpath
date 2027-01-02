@@ -179,54 +179,54 @@ The numbers must correspond to the indexes in the provided list.
 
 Do not include explanations, Markdown, code fences, or additional properties.
 `;
+const selectedIndexes = await generateWithAI(
+    prompt,
+    generatedText => {
+        let response;
 
-    const generatedText = await generateWithAI(prompt);
+        try {
+            const cleanedText = generatedText
+                .replace(/^```(?:json)?\s*/i, "")
+                .replace(/\s*```$/, "")
+                .trim();
 
-    if (
-        typeof generatedText !== "string" ||
-        !generatedText.trim()
-    ) {
-        throw new Error("AI returned an empty or invalid link selection.");
+            response = JSON.parse(cleanedText);
+        } catch {
+            throw new Error(
+                "AI returned invalid JSON for link selection."
+            );
+        }
+
+        const indexes = response?.selected;
+
+        if (
+            !Array.isArray(indexes) ||
+            !indexes.every(index =>
+                Number.isInteger(index) &&
+                index >= 1 &&
+                index <= candidates.length
+            )
+        ) {
+            throw new Error("AI returned invalid link indexes.");
+        }
+
+        const uniqueIndexes = [...new Set(indexes)];
+
+        if (uniqueIndexes.length > maxSelections) {
+            throw new Error(
+                "AI exceeded the maximum link selection limit."
+            );
+        }
+
+        return uniqueIndexes;
     }
+);
 
-    let response;
+const selectedLinks = selectedIndexes.map(
+    index => candidates[index - 1]
+);
 
-    try {
-        const cleanedText = generatedText
-            .replace(/^```(?:json)?\s*/i, "")
-            .replace(/\s*```$/, "")
-            .trim();
-
-        response = JSON.parse(cleanedText);
-    } catch {
-        throw new Error("AI returned invalid JSON for link selection.");
-    }
-
-    const selectedIndexes = response?.selected;
-
-    if (
-        !Array.isArray(selectedIndexes) ||
-        !selectedIndexes.every(index =>
-            Number.isInteger(index) &&
-            index >= 1 &&
-            index <= candidates.length
-        )
-    ) {
-        throw new Error("AI returned invalid link indexes.");
-    }
-
-    // Remove duplicate indexes while preserving AI's selected order.
-    const uniqueIndexes = [...new Set(selectedIndexes)];
-
-    if (uniqueIndexes.length > maxSelections) {
-        throw new Error("AI exceeded the maximum link selection limit.");
-    }
-
-    const selectedLinks = uniqueIndexes.map(
-        index => candidates[index - 1]
-    );
-
-    return selectedLinks;
+return selectedLinks;
 }
 
 module.exports = { selectLinksWithAI };

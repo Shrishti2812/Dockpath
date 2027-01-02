@@ -2,6 +2,9 @@
 const OpenAI = require("openai");
 
 async function generateWithQwen(prompt) {
+    if (!process.env.BHARATCODE_API_KEY) {
+    throw new Error("BHARATCODE_API_KEY is missing.");
+}
     const client = new OpenAI({
         apiKey: process.env.BHARATCODE_API_KEY,
         baseURL: "https://bharatcode.ai/api/model/v1"

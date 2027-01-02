@@ -2,6 +2,9 @@
 const { GoogleGenAI } = require("@google/genai");
 
 async function generateWithGemini(prompt) {
+    if (!process.env.GEMINI_API_KEY) {
+    throw new Error("GEMINI_API_KEY is missing.");
+}
     const ai = new GoogleGenAI({
         apiKey: process.env.GEMINI_API_KEY
     });
